@@ -334,12 +334,22 @@ pub enum Step {
 /// `pid`, `created_ms` and `app` are compared under the core lock together with the
 /// write. `foreground` is asked of the holder fresh right before it (its cached
 /// value is up to `HC_FOREGROUND_MS` old), then compared again under that lock.
+/// `unwrapped` refuses a shell in the foreground (asked fresh the same way): a
+/// `sh -c` loop or script keeps its pid and foreground while the program it runs
+/// is replaced, so nothing can tell the checked run from the next one.
 #[derive(Default, Clone, Debug, PartialEq)]
 pub struct Expect {
     pub pid: Option<u32>,
     pub created_ms: Option<u64>,
     pub foreground: Option<u32>,
     pub app: Option<String>,
+    pub unwrapped: bool,
+}
+
+/// The foreground group just asked of the holder, and what runs as its leader.
+pub struct Fresh {
+    pub pgid: i32,
+    pub about: Option<crate::foreground::Foreground>,
 }
 
 impl Expect {
@@ -347,8 +357,12 @@ impl Expect {
         *self == Expect::default()
     }
 
+    fn asks_foreground(&self) -> bool {
+        self.foreground.is_some() || self.unwrapped
+    }
+
     /// Why `t` is not what was expected; `fresh`: the foreground group just asked for.
-    pub fn mismatch(&self, t: &Terminal, fresh: Option<i32>) -> Option<String> {
+    pub fn mismatch(&self, t: &Terminal, fresh: Option<&Fresh>) -> Option<String> {
         if let Some(want) = self.created_ms
             && t.created_ms != want
         {
@@ -365,10 +379,26 @@ impl Expect {
             if cached != i32::try_from(want).ok() {
                 return Some(format!("foreground is {}, not {want}", shown(cached)));
             }
-            if let Some(now) = fresh
+            if let Some(now) = fresh.map(|f| f.pgid)
                 && i32::try_from(want).ok() != Some(now)
             {
                 return Some(format!("foreground now is {}, not {want}", shown(Some(now))));
+            }
+        }
+        if self.unwrapped {
+            let now = match fresh {
+                Some(f) => f.about.as_ref(),
+                None => t.foreground.as_ref(),
+            };
+            match now {
+                None => return Some("its foreground process is unknown".into()),
+                Some(f) if crate::foreground::is_shell(f) => {
+                    return Some(format!(
+                        "its foreground is a shell ({}), which may wrap the program: one run can't be told from the next",
+                        if f.name.is_empty() { "?" } else { &f.name }
+                    ));
+                }
+                Some(_) => {}
             }
         }
         if let Some(want) = self.app.as_deref() {
@@ -512,13 +542,10 @@ impl Core {
         for step in steps {
             match step {
                 Step::Checked { expect, bytes, typed } => {
-                    let fresh = match expect.foreground {
-                        Some(_) => Some(self.foreground(id).await),
-                        None => None,
-                    };
+                    let fresh = self.fresh_foreground(id, &expect).await;
                     let st = self.lock();
                     let why = match st.reg.terminals.get(&id).filter(|t| t.is_live()) {
-                        Some(t) => expect.mismatch(t, fresh),
+                        Some(t) => expect.mismatch(t, fresh.as_ref()),
                         None => Some("it has finished".into()),
                     };
                     if let Some(why) = why {
@@ -576,6 +603,15 @@ impl Core {
         self.send_message(id, text, force, only_if, expect, false).await
     }
 
+    async fn fresh_foreground(&self, id: u32, expect: &Expect) -> Option<Fresh> {
+        if !expect.asks_foreground() {
+            return None;
+        }
+        let pgid = self.foreground(id).await;
+        let about = (pgid > 0).then(|| crate::foreground::about(pgid)).flatten();
+        Some(Fresh { pgid, about })
+    }
+
     pub(crate) async fn send_first_task(&self, id: u32, text: &str) -> Result<Sent, RpcError> {
         self.send_message(id, text, false, None, None, true).await
     }
@@ -590,8 +626,8 @@ impl Core {
         first_task: bool,
     ) -> Result<Sent, RpcError> {
         // Asked before the gates, so a stale cached foreground can refuse early too.
-        let fresh = match expect.as_ref().and_then(|e| e.foreground) {
-            Some(_) => Some(self.foreground(id).await),
+        let fresh = match &expect {
+            Some(e) => self.fresh_foreground(id, e).await,
             None => None,
         };
         if let Some(t) = self.lock().reg.terminals.get(&id) {
@@ -628,7 +664,7 @@ impl Core {
                         "nothing was typed",
                     ));
                 }
-                if let Some(why) = expect.as_ref().and_then(|e| e.mismatch(t, fresh)) {
+                if let Some(why) = expect.as_ref().and_then(|e| e.mismatch(t, fresh.as_ref())) {
                     return Err(identity_mismatch(id, &why, false));
                 }
                 let screen = st.screens.get(&id).expect("live terminal has a screen");

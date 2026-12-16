@@ -172,6 +172,28 @@ fn send_types_only_into_the_program_the_caller_checked() {
 }
 
 #[test]
+fn send_refuses_a_shell_that_may_wrap_the_program() {
+    let s = session();
+    // A `sh -c` loop keeps its pid and foreground while the program it runs is replaced.
+    let wrapped = run(&s, "r state=idle:app=a; stty -echo; while read -r l; do echo got:$l; done");
+    wait_until("idle", || status(&s, &wrapped) == "idle");
+    let (code, err) = s.err(&["send", "--if-unwrapped", &wrapped, "nope"]);
+    assert_eq!((code, err["error"]["kind"].as_str()), (12, Some("identity_mismatch")), "{err}");
+    assert!(err["error"]["message"].as_str().unwrap().contains("shell"), "{err}");
+    assert_eq!(err["error"]["hint"], "nothing was typed");
+
+    // Once the program itself is in the foreground, it takes the text.
+    let direct = run(&s, "r state=idle:app=a; exec cat");
+    wait_until("not a shell", || {
+        let f = s.json(&["get", &direct])["foreground"]["name"].as_str().unwrap_or_default().to_string();
+        !f.is_empty() && !f.ends_with("sh")
+    });
+    s.json(&["send", "--if-unwrapped", &direct, "yes"]);
+    shows(&s, &direct, "yes");
+    assert!(!text(&s, &wrapped).contains("nope"), "nothing typed for a refused send");
+}
+
+#[test]
 fn agents_wait_for_a_person_to_pause() {
     let s = session();
     let t = s.json(&["run", "--bg", "sh", "-c", BYTES])["address"].as_str().unwrap().to_string();

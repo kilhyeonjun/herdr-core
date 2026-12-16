@@ -2730,6 +2730,15 @@
           }
         },
         {
+          "description": "Refuse a shell in the foreground: a `sh -c` loop or script wrapping the\nprogram keeps its pid and foreground across runs, so a rerun can't be told apart.",
+          "name": "if_unwrapped",
+          "required": false,
+          "schema": {
+            "description": "Refuse a shell in the foreground: a `sh -c` loop or script wrapping the\nprogram keeps its pid and foreground across runs, so a rerun can't be told apart.",
+            "type": "boolean"
+          }
+        },
+        {
           "description": "The terminal: `t7`, a name, or `machine/t7`.",
           "name": "terminal",
           "required": true,

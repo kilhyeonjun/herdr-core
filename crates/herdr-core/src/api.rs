@@ -491,6 +491,7 @@ async fn terminal_send(core: Ctx<'_>, p: SendParams) -> Result<SendResult, RpcEr
         created_ms: p.if_created_ms,
         foreground: p.if_foreground,
         app: p.if_app.clone(),
+        unwrapped: p.if_unwrapped,
     };
     let sent = core.send(id, &text, p.force, p.only_if.map(|w| word(&w)).as_deref(), expect).await?;
     if let Some(child) = p.caller.as_deref().and_then(crate::terminals::parse_id) {

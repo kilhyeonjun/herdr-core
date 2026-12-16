@@ -511,6 +511,11 @@ pub struct SendParams {
     #[arg(long = "if-app", value_name = "APP")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub if_app: Option<String>,
+    /// Refuse a shell in the foreground: a `sh -c` loop or script wrapping the
+    /// program keeps its pid and foreground across runs, so a rerun can't be told apart.
+    #[arg(long = "if-unwrapped")]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub if_unwrapped: bool,
     /// Then wait for the turn this send started.
     #[arg(long)]
     #[serde(default)]

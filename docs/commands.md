@@ -539,6 +539,7 @@ Options:
       --if-created <MS>      Only type into this terminal (its `created_ms`), checked under the lock of each write
       --if-foreground <PID>  Only type while this is its foreground process (`foreground.pid`), asked fresh before each write
       --if-app <APP>         Only type while its status comes from this app (`status.app`)
+      --if-unwrapped         Refuse a shell in the foreground: a `sh -c` loop or script wrapping the program keeps its pid and foreground across runs, so a rerun can't be told apart
       --wait                 Then wait for the turn this send started
       --timeout <TIMEOUT>    With wait: seconds before it checks in (default: config, else 180)
   -h, --help                 Print help
