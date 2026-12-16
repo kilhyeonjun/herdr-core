@@ -154,6 +154,24 @@ fn send_refuses_a_blocked_program_and_checks_status_atomically() {
 }
 
 #[test]
+fn send_types_only_into_the_program_the_caller_checked() {
+    let s = session();
+    let agent = run(&s, "r state=idle:app=a; stty -echo; while read -r l; do echo got:$l; done");
+    wait_until("idle", || status(&s, &agent) == "idle");
+    let got = s.json(&["get", &agent]);
+    let pid = got["pid"].as_u64().unwrap().to_string();
+    let created = got["created_ms"].as_u64().unwrap().to_string();
+    for (flag, value) in [("--if-pid", "1"), ("--if-created", "1"), ("--if-app", "b"), ("--if-foreground", "1")] {
+        let (code, err) = s.err(&["send", flag, value, &agent, "nope"]);
+        assert_eq!((code, err["error"]["kind"].as_str()), (12, Some("identity_mismatch")), "{flag}: {err}");
+        assert_eq!(err["error"]["hint"], "nothing was typed", "{flag}");
+    }
+    s.json(&["send", "--if", "idle", "--if-pid", &pid, "--if-created", &created, "--if-app", "a", &agent, "yes"]);
+    shows(&s, &agent, "got:yes");
+    assert!(!text(&s, &agent).contains("nope"), "nothing typed for a refused send");
+}
+
+#[test]
 fn agents_wait_for_a_person_to_pause() {
     let s = session();
     let t = s.json(&["run", "--bg", "sh", "-c", BYTES])["address"].as_str().unwrap().to_string();
