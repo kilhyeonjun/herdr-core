@@ -332,6 +332,106 @@ pub enum Step {
     Write(Vec<u8>),
     Pause(Duration),
     EndDraft(Vec<u8>),
+    /// Written only while the terminal still runs what `Expect` names, checked under
+    /// the same lock as the write. `typed`: earlier steps already wrote to it.
+    Checked {
+        expect: Arc<Expect>,
+        bytes: Vec<u8>,
+        typed: bool,
+    },
+}
+
+/// What a send must still find: the program a caller checked with `get`.
+/// `pid`, `created_ms` and `app` are compared under the core lock together with the
+/// write. `foreground` is asked of the holder fresh right before it (its cached
+/// value is up to `HC_FOREGROUND_MS` old), then compared again under that lock.
+/// `unwrapped` refuses a shell in the foreground (asked fresh the same way): a
+/// `sh -c` loop or script keeps its pid and foreground while the program it runs
+/// is replaced, so nothing can tell the checked run from the next one.
+#[derive(Default, Clone, Debug, PartialEq)]
+pub struct Expect {
+    pub pid: Option<u32>,
+    pub created_ms: Option<u64>,
+    pub foreground: Option<u32>,
+    pub app: Option<String>,
+    pub unwrapped: bool,
+}
+
+/// The foreground group just asked of the holder, and what runs as its leader.
+pub struct Fresh {
+    pub pgid: i32,
+    pub about: Option<crate::foreground::Foreground>,
+}
+
+impl Expect {
+    pub fn is_empty(&self) -> bool {
+        *self == Expect::default()
+    }
+
+    fn asks_foreground(&self) -> bool {
+        self.foreground.is_some() || self.unwrapped
+    }
+
+    /// Why `t` is not what was expected; `fresh`: the foreground group just asked for.
+    pub fn mismatch(&self, t: &Terminal, fresh: Option<&Fresh>) -> Option<String> {
+        if let Some(want) = self.created_ms
+            && t.created_ms != want
+        {
+            return Some(format!("created_ms is {}, not {want}", t.created_ms));
+        }
+        if let Some(want) = self.pid
+            && t.pid != Some(want)
+        {
+            return Some(format!("pid is {}, not {want}", t.pid.map_or("none".into(), |p| p.to_string())));
+        }
+        if let Some(want) = self.foreground {
+            let shown = |pid: Option<i32>| pid.map_or("none".into(), |p| p.to_string());
+            let cached = t.foreground.as_ref().map(|f| f.pid);
+            if cached != i32::try_from(want).ok() {
+                return Some(format!("foreground is {}, not {want}", shown(cached)));
+            }
+            if let Some(now) = fresh.map(|f| f.pgid)
+                && i32::try_from(want).ok() != Some(now)
+            {
+                return Some(format!("foreground now is {}, not {want}", shown(Some(now))));
+            }
+        }
+        if self.unwrapped {
+            let now = match fresh {
+                Some(f) => f.about.as_ref(),
+                None => t.foreground.as_ref(),
+            };
+            match now {
+                None => return Some("its foreground process is unknown".into()),
+                Some(f) if crate::foreground::is_shell(f) => {
+                    return Some(format!(
+                        "its foreground is a shell ({}), which may wrap the program: one run can't be told from the next",
+                        if f.name.is_empty() { "?" } else { &f.name }
+                    ));
+                }
+                Some(_) => {}
+            }
+        }
+        if let Some(want) = self.app.as_deref() {
+            let app = t.status.as_ref().map(|s| s.app.as_str()).unwrap_or("");
+            if app != want {
+                return Some(format!("app is {:?}, not {want:?}", app));
+            }
+        }
+        None
+    }
+}
+
+fn identity_mismatch(id: u32, why: &str, typed: bool) -> RpcError {
+    RpcError::new(
+        "identity_mismatch",
+        format!("{} now runs something else: {why}", crate::terminals::address(id)),
+        if typed {
+            format!("the text was pasted but not submitted; read it first (hc read {})", crate::terminals::address(id))
+        } else {
+            "nothing was typed".into()
+        },
+    )
 }
 
 pub(crate) fn env_ms(var: &str, default: u64) -> Duration {
@@ -473,8 +573,24 @@ impl Core {
                 }
             }
         };
+        let mut failed = None;
         for step in steps {
             match step {
+                Step::Checked { expect, bytes, typed } => {
+                    let fresh = self.fresh_foreground(id, &expect).await;
+                    let st = self.lock();
+                    let why = match st.reg.terminals.get(&id).filter(|t| t.is_live()) {
+                        Some(t) => expect.mismatch(t, fresh.as_ref()),
+                        None => Some("it has finished".into()),
+                    };
+                    if let Some(why) = why {
+                        failed = Some(identity_mismatch(id, &why, typed));
+                        break;
+                    }
+                    if let Some(link) = st.link(id) {
+                        link.input(id, &bytes);
+                    }
+                }
                 Step::FirstTask(bytes) => {
                     let mut st = self.lock();
                     if st.link(id).is_some() {
@@ -495,17 +611,39 @@ impl Core {
             }
         }
         drop(_busy);
-        Ok(out)
+        match failed {
+            Some(e) => Err(e),
+            None => Ok(out),
+        }
     }
 
     /// Paste + Enter, after a person has paused typing. Refuses a blocked
     /// program (typing would answer its dialog) unless `force`.
-    pub async fn send(&self, id: u32, text: &str, force: bool, only_if: Option<&str>) -> Result<Sent, RpcError> {
-        self.send_message(id, text, force, only_if, false).await
+    /// `expect`: only into the program the caller checked; the paste and the Enter are
+    /// each written under the lock that confirms it (see `Expect`).
+    pub async fn send(
+        &self,
+        id: u32,
+        text: &str,
+        force: bool,
+        only_if: Option<&str>,
+        expect: Expect,
+    ) -> Result<Sent, RpcError> {
+        let expect = (!expect.is_empty()).then(|| Arc::new(expect));
+        self.send_message(id, text, force, only_if, expect, false).await
+    }
+
+    async fn fresh_foreground(&self, id: u32, expect: &Expect) -> Option<Fresh> {
+        if !expect.asks_foreground() {
+            return None;
+        }
+        let pgid = self.foreground(id).await;
+        let about = (pgid > 0).then(|| crate::foreground::leader(pgid)).flatten();
+        Some(Fresh { pgid, about })
     }
 
     pub(crate) async fn send_first_task(&self, id: u32, text: &str) -> Result<Sent, RpcError> {
-        self.send_message(id, text, false, None, true).await
+        self.send_message(id, text, false, None, None, true).await
     }
 
     async fn send_message(
@@ -514,8 +652,14 @@ impl Core {
         text: &str,
         force: bool,
         only_if: Option<&str>,
+        expect: Option<Arc<Expect>>,
         first_task: bool,
     ) -> Result<Sent, RpcError> {
+        // Asked before the gates, so a stale cached foreground can refuse early too.
+        let fresh = match &expect {
+            Some(e) => self.fresh_foreground(id, e).await,
+            None => None,
+        };
         if let Some(t) = self.lock().reg.terminals.get(&id) {
             t.check_program()?;
         }
@@ -550,6 +694,9 @@ impl Core {
                         "nothing was typed",
                     ));
                 }
+                if let Some(why) = expect.as_ref().and_then(|e| e.mismatch(t, fresh.as_ref())) {
+                    return Err(identity_mismatch(id, &why, false));
+                }
                 let screen = st.screens.get(&id).expect("live terminal has a screen");
                 // A template may say how its agent submits (default: Enter after 200 ms).
                 let submit = match &t.submit {
@@ -558,8 +705,17 @@ impl Core {
                 };
                 let gap = t.paste_gap_ms.map_or(PASTE_GAP, Duration::from_millis);
                 let bytes = paste(screen.dec_mode(2004), text);
-                let paste = if first_task { Step::FirstTask(bytes) } else { Step::Write(bytes) };
-                let steps = vec![paste, Step::Pause(gap), Step::Write(submit)];
+                let steps = match &expect {
+                    Some(e) => vec![
+                        Step::Checked { expect: e.clone(), bytes, typed: false },
+                        Step::Pause(gap),
+                        Step::Checked { expect: e.clone(), bytes: submit, typed: true },
+                    ],
+                    None => {
+                        let paste = if first_task { Step::FirstTask(bytes) } else { Step::Write(bytes) };
+                        vec![paste, Step::Pause(gap), Step::Write(submit)]
+                    }
+                };
                 Ok(((word, t.turn, t.reported), steps))
             })
             .await?;

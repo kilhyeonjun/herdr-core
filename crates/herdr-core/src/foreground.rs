@@ -176,7 +176,11 @@ fn shell_root(root: &Foreground) -> bool {
     }
     let program =
         if root.name.is_empty() { root.argv.first().map(String::as_str).unwrap_or_default() } else { &root.name };
-    let name = program.rsplit(['/', '\\']).next().unwrap_or(program);
+    is_shell_name(program)
+}
+
+fn is_shell_name(program: &str) -> bool {
+    let name = program.rsplit(['/', '\\']).next().unwrap_or(program).trim_start_matches('-');
     let lower = name.to_ascii_lowercase();
     let base = lower.strip_suffix(".exe").unwrap_or(&lower);
     matches!(base, "sh" | "bash" | "zsh" | "fish" | "nu" | "dash" | "ksh" | "tcsh" | "pwsh" | "powershell" | "cmd")
@@ -220,6 +224,18 @@ fn reported_directory(report: &str, hostname: &str) -> Option<String> {
         path.to_owned()
     };
     (!path.starts_with("//") && !path.chars().any(char::is_control)).then_some(path)
+}
+
+/// What leads process group `pgid` now, without a reported directory.
+pub(crate) fn leader(pgid: i32) -> Option<Foreground> {
+    about(pgid, || None)
+}
+
+/// The foreground process is a shell: at its prompt, or a `sh -c` loop or script
+/// wrapping the program, where one run of that program can't be told from the next.
+pub(crate) fn is_shell(f: &Foreground) -> bool {
+    let program = if f.name.is_empty() { f.argv.first().map(String::as_str).unwrap_or_default() } else { &f.name };
+    is_shell_name(program) || f.argv.first().is_some_and(|a| is_shell_name(a))
 }
 
 impl Core {
