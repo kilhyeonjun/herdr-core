@@ -2606,6 +2606,13 @@
           "message": "status_mismatch"
         },
         {
+          "code": -32000,
+          "data": {
+            "kind": "identity_mismatch"
+          },
+          "message": "identity_mismatch"
+        },
+        {
           "code": -32602,
           "data": {
             "kind": "invalid_params"
@@ -2666,6 +2673,69 @@
               }
             ],
             "description": "Only type if the status is exactly this."
+          }
+        },
+        {
+          "description": "Only type while its status comes from this app (`status.app`).",
+          "name": "if_app",
+          "required": false,
+          "schema": {
+            "description": "Only type while its status comes from this app (`status.app`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "Only type into this terminal (its `created_ms`), checked under the lock of each write.",
+          "name": "if_created_ms",
+          "required": false,
+          "schema": {
+            "description": "Only type into this terminal (its `created_ms`), checked under the lock of each write.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "Only type while this is its foreground process (`foreground.pid`), asked fresh before each write.",
+          "name": "if_foreground",
+          "required": false,
+          "schema": {
+            "description": "Only type while this is its foreground process (`foreground.pid`), asked fresh before each write.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "Only type into this program (its `pid`), checked under the lock of each write.",
+          "name": "if_pid",
+          "required": false,
+          "schema": {
+            "description": "Only type into this program (its `pid`), checked under the lock of each write.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "Refuse a shell in the foreground: a `sh -c` loop or script wrapping the\nprogram keeps its pid and foreground across runs, so a rerun can't be told apart.",
+          "name": "if_unwrapped",
+          "required": false,
+          "schema": {
+            "description": "Refuse a shell in the foreground: a `sh -c` loop or script wrapping the\nprogram keeps its pid and foreground across runs, so a rerun can't be told apart.",
+            "type": "boolean"
           }
         },
         {

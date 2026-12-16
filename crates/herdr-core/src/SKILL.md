@@ -374,6 +374,6 @@ paths start at your current folder. Prefer explicit paths for remote work.
 - Never `hc server stop` or restart the user's core unless asked. It affects
   every terminal. Tests need their own `HC_SESSION` and scratch XDG paths.
 - Errors are `{error: {kind, message, hint}}` on stderr. Exit codes include
-  3 not_found, 7 needs_target, 9 blocked, 10 status_mismatch, 11 finished.
+  3 not_found, 7 needs_target, 9 blocked, 10 status_mismatch, 11 finished, 12 identity_mismatch.
 - Codex must run with `--no-daemon` (including templates), or its commands
   execute outside hc.

@@ -495,6 +495,27 @@ pub struct SendParams {
     #[arg(long = "if", value_name = "STATUS")]
     #[serde(rename = "if")]
     pub only_if: Option<IdleOrWorking>,
+    /// Only type into this program (its `pid`), checked under the lock of each write.
+    #[arg(long = "if-pid", value_name = "PID")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub if_pid: Option<u32>,
+    /// Only type into this terminal (its `created_ms`), checked under the lock of each write.
+    #[arg(long = "if-created", value_name = "MS")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub if_created_ms: Option<u64>,
+    /// Only type while this is its foreground process (`foreground.pid`), asked fresh before each write.
+    #[arg(long = "if-foreground", value_name = "PID")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub if_foreground: Option<u32>,
+    /// Only type while its status comes from this app (`status.app`).
+    #[arg(long = "if-app", value_name = "APP")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub if_app: Option<String>,
+    /// Refuse a shell in the foreground: a `sh -c` loop or script wrapping the
+    /// program keeps its pid and foreground across runs, so a rerun can't be told apart.
+    #[arg(long = "if-unwrapped")]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub if_unwrapped: bool,
     /// Then wait for the turn this send started.
     #[arg(long)]
     #[serde(default)]
